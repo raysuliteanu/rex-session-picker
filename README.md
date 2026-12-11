@@ -11,7 +11,7 @@ A sesh-style session and directory picker for [Rex](https://www.superlogical.com
 
 ## Install
 
-On the machine running Rex for Mac, make sure `rex`, Bash, `jq`, and `fzf` are available. `zoxide` and `fd` are optional; the helper can fall back to `find`. Enable **Remote Control** in Rex’s settings so the helper can switch the session shown in the app.
+On the machine running Rex for Mac, make sure `rex`, Bash, `jq`, and `fzf` are available. `zoxide` and `fd` are optional; the helper can fall back to `find`.
 
 From this repository, clone and install both files side by side:
 
@@ -33,7 +33,13 @@ require("sesh").setup()
 
 Run `rex config check` and `rex config reload`, then press `<prefix>s`. Here and below, `<prefix>s` means your configured picker binding. Rex’s built-in **Cmd+K** picker still works, but switches made with it bypass this script and do not update its last-session history. The same applies to sidebar switches, so the saved last session may be out of date.
 
+### Remote Control
+
+Enable **Remote Control** in Rex’s settings so the picker’s helper can switch the session shown in the app, including when switching between local sessions. To opt out of remote control, turn off the same setting. That prevents helper-driven switching; it does not hide remote sessions from the picker.
+
 ### Remote hosts
+
+The picker lists sessions from configured remote Rex hosts by default; there’s no opt-in step. For a local-only list, remove the remote hosts from your Rex configuration. The picker does not have a separate local-only setting.
 
 In the default `auto` mode, install the picker only on the Mac. You don’t need to copy `init.lua`, `sesh.lua`, or `sesh-pick` to each remote host. The Mac opens the native palette and uses the Rex connection to discover directories and open sessions on the remote host. The remote needs a working Rex server and a shell with `zoxide` or `find`. Make sure both the app and the CLI can reach it; `rex -S <host> ls` is a quick CLI check.
 
