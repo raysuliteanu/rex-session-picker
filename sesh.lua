@@ -4,7 +4,9 @@ local M = {}
 
 local function source_path()
     local source = debug.getinfo(1, "S").source
-    return source:sub(1, 1) == "@" and source:sub(2) or "sesh.lua"
+    if source:sub(1, 2) == "@/" then return source:sub(2) end
+    local config = os.getenv("XDG_CONFIG_HOME") or ((os.getenv("HOME") or "") .. "/.config")
+    return config .. "/rex/sesh.lua"
 end
 
 local function trim(s)

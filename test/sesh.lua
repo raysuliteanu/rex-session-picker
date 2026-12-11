@@ -115,6 +115,14 @@ _G.rex = {
         error("missing picker item " .. selected.title .. " / " .. tostring(selected.detail))
     end },
 }
+-- Rex may load a module with only its filename as the debug source.
+local source = assert(file(project .. "/sesh.lua"))
+local relative_module = assert(loadstring(source, "@sesh.lua"))()
+relative_module.setup()
+actions.sesh.run({ client_id = "client-local", session_id = "local-1" })
+local expected = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/rex/sesh.lua"
+assert(layer.layout.options.command[3] == expected, "relative module source resolves to Rex config directory")
+
 local module = dofile(project .. "/sesh.lua")
 module.setup({ last_key = "ctrl+space>tab" })
 assert(actions.sesh and actions.sesh_last and bindings["ctrl+space>s"] == "sesh")
