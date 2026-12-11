@@ -50,15 +50,22 @@ for a in "$@"; do
   prev=$a
 done
 
+case $server in
+  "") scope=loc; host_id=local-host-id ;;
+  "${MOCK_REMOTE_LABEL:-kidoni}") scope=rem; host_id=kidoni-id ;;
+  *) exit 1 ;;
+esac
+state="$MOCK_SESSION_STATE.$scope"
+
 case " $* " in
   *" whoami --json "*)
-    echo '{"host_id":"local-host-id"}'
+    printf '{"host_id":"%s"}\n' "$host_id"
     ;;
   *" hosts --json "*)
     echo '{"hosts":[{"host":{"label":"kidoni","host_id":"kidoni-id"}},{"host":{"label":"deadbox","host_id":"dead-id"}}]}'
     ;;
   *" client ls --json "*)
-    if [[ $server == kidoni ]]; then
+    if [[ $scope == rem ]]; then
       echo '{"clients":[{"client_id":"client:kidoni-app","info":{"kind":"app","label":"rays-mac-mini"}}]}'
     else
       echo '{"clients":[{"client_id":"client:local-app","info":{"kind":"app","label":"rays-mac-mini"}}]}'
@@ -76,27 +83,24 @@ case " $* " in
   *" block close "*)
     ;;
   *" new "*)
-    if [[ $server == kidoni ]]; then
-      echo '{"session_id":"session:rem-new-1"}'
-    else
-      # Record newly created session so subsequent `rex ls --json` sees it.
-      printf '%s\t%s\n' "session:loc-new-1" "$MOCK_NEW_LABEL" >"$MOCK_STATE_NEW"
-      echo '{"session_id":"session:loc-new-1"}'
-    fi
+    while [[ $1 != new ]]; do shift; done
+    n=0
+    if [[ -f $state.counter ]]; then n=$(<"$state.counter"); fi
+    n=$((n + 1))
+    id="session:$scope-new-$n"
+    printf '%s\n' "$n" >"$state.counter"
+    printf '%s\t%s\n' "$id" "$2" >>"$state"
+    printf '{"session_id":"%s"}\n' "$id"
     ;;
   *" ls --json "*)
-    if [[ $server == kidoni ]]; then
-      echo '{"sessions":[{"session_id":"session:rem-1","label":"arid-willow"}]}'
-    elif [[ $server == deadbox ]]; then
-      exit 1
-    else
-      if [[ -f ${MOCK_STATE_NEW-} ]]; then
-        IFS=$'\t' read -r nid nlabel <"$MOCK_STATE_NEW"
-        printf '{"sessions":[{"session_id":"session:loc-1","label":"misc"},{"session_id":"session:loc-2","label":"nvim"},{"session_id":"%s","label":"%s"}]}\n' "$nid" "$nlabel"
+    {
+      if [[ $scope == rem ]]; then
+        printf '%s\n' $'session:rem-1\tarid-willow'
       else
-        echo '{"sessions":[{"session_id":"session:loc-1","label":"misc"},{"session_id":"session:loc-2","label":"nvim"}]}'
+        printf '%s\n' $'session:loc-1\tmisc' $'session:loc-2\tnvim'
       fi
-    fi
+      if [[ -f $state ]]; then cat "$state"; fi
+    } | jq -Rn '{sessions: [inputs | split("\t") | {session_id: .[0], label: .[1]}]}'
     ;;
 esac
 EOF
@@ -119,8 +123,7 @@ export PATH="$tmp/bin:$PATH"
 export XDG_STATE_HOME="$tmp/state"
 export MOCK_LOG="$tmp/rex.log"
 export MOCK_FZF_IN="$tmp/fzf.in"
-export MOCK_STATE_NEW="$tmp/new_session"
-export MOCK_NEW_LABEL="foo"
+export MOCK_SESSION_STATE="$tmp/sessions"
 
 echo "==> Test 1: list sessions (local + online remote + offline host + sesh-last priority)"
 mkdir -p "$tmp/state/rex"
@@ -157,9 +160,8 @@ if grep -q 'session.select' "$MOCK_LOG"; then
 fi
 assert_eq "$(cat "$tmp/state/rex/sesh-last")" $'\tsession:loc-2' "offline pick preserves sesh-last"
 
-echo "==> Test 5: directory basename collision reuses existing session"
+echo "==> Test 5: same basename on one host opens distinct sessions"
 : >"$MOCK_LOG"
-rm -f "$MOCK_STATE_NEW"
 row_a=$'d\t  ~/src/a/foo\t'"$tmp/home/src/a/foo"$'\t'
 "$script" --apply "$row_a" "client:local-app" "session:loc-1"
 log=$(cat "$MOCK_LOG")
@@ -170,10 +172,30 @@ assert_contains "$log" "rex -C client:local-app do session.select session_id=ses
 row_b=$'d\t  ~/src/b/foo\t'"$tmp/home/src/b/foo"$'\t'
 "$script" --apply "$row_b" "client:local-app" "session:loc-1"
 log=$(cat "$MOCK_LOG")
-if [[ $log == *"rex new "* ]]; then
-  fail "second foo directory should reuse existing 'foo' session rather than creating a new one"
-fi
-assert_contains "$log" "rex -C client:local-app do session.select session_id=session:loc-new-1" "reuses foo session"
+assert_contains "$log" "rex new foo [b] -c $tmp/home/src/b/foo --json" "second foo gets a different label"
+assert_contains "$log" "rex -C client:local-app do session.select session_id=session:loc-new-2" "switches to the second foo session"
+
+: >"$MOCK_LOG"
+printf '%s\n' $'session:loc-new-1\trenamed foo' $'session:loc-new-2\tfoo [b]' >"$MOCK_SESSION_STATE.loc"
+"$script" --apply "$row_a" "client:local-app" "session:loc-1"
+"$script" --apply "$row_b" "client:local-app" "session:loc-1"
+log=$(cat "$MOCK_LOG")
+assert_contains "$log" "do session.select session_id=session:loc-new-1" "reuses the first session after a rename"
+assert_contains "$log" "do session.select session_id=session:loc-new-2" "reuses the second session"
+if [[ $log == *"rex new "* ]]; then fail "mapped sessions should not be recreated"; fi
+
+: >"$MOCK_LOG"
+printf '%s\n' $'session:loc-new-2\tfoo [b]' $'session:unmapped\tfoo' >"$MOCK_SESSION_STATE.loc"
+"$script" --apply "$row_a" "client:local-app" "session:loc-1"
+log=$(cat "$MOCK_LOG")
+assert_contains "$log" "rex new foo [a] -c $tmp/home/src/a/foo --json" "recreates closed session instead of adopting unrelated foo"
+assert_contains "$log" "do session.select session_id=session:loc-new-3" "selects the replacement session"
+
+: >"$MOCK_LOG"
+"$script" --apply "$row_a" "client:local-app" "session:loc-1"
+log=$(cat "$MOCK_LOG")
+assert_contains "$log" "do session.select session_id=session:loc-new-3" "reuses the replacement session"
+if [[ $log == *"rex new "* ]]; then fail "replacement session should be remembered"; fi
 
 echo "==> Test 6: remote directory discovery creates and cleans up temporary block"
 : >"$MOCK_LOG"
@@ -199,7 +221,22 @@ log=$(cat "$MOCK_LOG")
 assert_contains "$log" "rex --timeout 3s -S kidoni -C rays-mac-mini do session.select session_id=session:rem-1" "--last selects previous remote session"
 assert_eq "$(cat "$tmp/state/rex/sesh-last")" $'\tsession:loc-1' "--last updates sesh-last"
 
-echo "==> Test 9: custom configs_dir"
+echo "==> Test 9: same absolute path on two hosts is independent"
+: >"$MOCK_LOG"
+"$script" --apply "${row_a}kidoni" "client:local-app" "session:loc-1"
+log=$(cat "$MOCK_LOG")
+assert_contains "$log" "rex --timeout 3s -S kidoni new foo -c $tmp/home/src/a/foo --json" "remote foo keeps the basename and creates its own session"
+assert_contains "$log" "-S kidoni -C rays-mac-mini do session.select session_id=session:rem-new-2" "selects the remote foo"
+
+: >"$MOCK_LOG"
+MOCK_REMOTE_LABEL=renamed-host "$script" --apply "${row_a}renamed-host" "client:local-app" "session:loc-1"
+"$script" --apply "$row_a" "client:local-app" "session:loc-1"
+log=$(cat "$MOCK_LOG")
+assert_contains "$log" "-S renamed-host -C rays-mac-mini do session.select session_id=session:rem-new-2" "reuses remote foo after the host label changes"
+assert_contains "$log" "-C client:local-app do session.select session_id=session:loc-new-3" "remote foo does not overwrite the local mapping"
+if [[ $log == *" new "* ]]; then fail "mapped local and remote sessions should both be reused"; fi
+
+echo "==> Test 10: custom configs_dir"
 cfgs=$(REX_SESH_CONFIGS_DIR="$tmp/cfgs" "$script" --list configs)
 assert_contains "$cfgs" "$tmp/cfgs/nvim" "configs_dir respected"
 assert_contains "$cfgs" "$tmp/cfgs/tmux" "configs_dir respected"
@@ -211,7 +248,7 @@ elif command -v lua >/dev/null 2>&1; then
   lua_bin=lua
 fi
 if [[ -n $lua_bin ]]; then
-  echo "==> Test 10: sesh.lua setup smoke test ($lua_bin)"
+  echo "==> Test 11: sesh.lua setup smoke test ($lua_bin)"
   "$lua_bin" -e "
     package.path = '$repo_dir/?.lua;' .. package.path
     local actions, binds = {}, {}

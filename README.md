@@ -5,13 +5,13 @@ A sesh-style session and directory picker for [Rex](https://www.superlogical.com
 ## Features
 
 - Search running sessions across configured Rex hosts. Remote sessions are labeled by host, and unreachable hosts appear as offline.
-- Browse frequently used directories from `zoxide`. Selecting a directory reuses a session with the same folder name on that host, or creates one with its shell in that directory.
+- Browse frequently used directories from `zoxide`. Selecting a directory reuses its session on that host, or creates one with its shell in that directory. Two folders named `foo` on the same host get separate sessions, labeled for example `foo` and `foo [scratch]`.
 - Return to the previous session: the picker hides the current session and puts the last session you left **through this picker** first. An optional shortcut jumps back directly.
 - Use a floating `fzf` picker in local sessions and Rex’s native palette in remote sessions. When opened from a remote session, the palette lists directories from that session’s host and opens them there.
 
 ## Install
 
-On the machine running Rex for Mac, make sure `rex`, Bash, `jq`, and `fzf` are available. `zoxide` and `fd` are optional; the helper can fall back to `find`.
+On the machine running Rex for Mac, make sure `rex`, Bash, `jq`, `fzf`, and `shasum` (included with macOS) are available. `zoxide` and `fd` are optional; the helper can fall back to `find`.
 
 From this repository, clone and install both files side by side:
 
@@ -56,6 +56,12 @@ In the default `auto` mode, install the picker only on the Mac. You don’t need
 
 The native palette supports filtering and selection, but not the `fzf` view shortcuts.
 
+## Directory sessions
+
+The picker remembers a directory session by Rex host ID, absolute path, and session ID. It reuses the session after a session or host rename and creates a replacement if the session has closed. The same path on two hosts is independent, so both sessions can use the same label. Mappings are stored under `${XDG_STATE_HOME:-$HOME/.local/state}/rex/sesh-directories` on the machine running the helper (the Mac in `auto` mode).
+
+Existing sessions without a mapping are still selectable by name, but directory picks do not adopt them by label alone. Different paths to the same directory (such as symlink aliases) are treated as separate picks.
+
 ## Configuration
 
 All options are optional. For example:
@@ -83,7 +89,6 @@ require("sesh").setup({
 
 ## Limitations
 
-- **Sessions are matched by folder basename:** picking a directory looks for an existing session with the same folder name on that host, so two directories named `foo` on the same host share one `foo` session.
 - **Remote directory discovery uses a temporary block:** when opened from a remote session in `auto` mode, the picker spawns a short-lived detached terminal block (`session.new_block`) on the remote host to query `zoxide` (or `find`), captures its output, and closes it.
 - **Native palette views:** when `rex.ui.pick` is used (remote sessions in `auto` mode, or `picker = "native"`), `fzf`’s `Ctrl+A` / `Ctrl+G` / `Ctrl+F` view shortcuts are not available.
 - **External switches:** switching sessions via `Cmd+K` or the sidebar bypasses `sesh-pick`, so `sesh-last` is not updated.

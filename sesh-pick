@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # sesh-style picker for Rex: fuzzy-find local & remote running sessions and
 # directories from zoxide, ~/.config, or fd. Picking a session switches to it;
-# picking a directory switches to the session named after it on that machine,
-# creating one there if needed. Run by the "sesh" action in sesh.lua, which
+# picking a directory reuses its session by host and path, or creates one there.
+# Run by the "sesh" action in sesh.lua, which
 # passes the Rex client ID to switch, the current session, and (when remote)
 # the current host label via PICK_HOST. The current session is left out, and the
 # session last switched away from with this picker is listed (and selected)
@@ -21,7 +21,9 @@ for p in \
 done
 export PATH
 
-last_file=${XDG_STATE_HOME:-$HOME/.local/state}/rex/sesh-last
+state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/rex
+last_file=$state_dir/sesh-last
+directory_state=$state_dir/sesh-directories
 remote_timeout=${REX_SESH_REMOTE_TIMEOUT:-3s}
 configs_dir=${REX_SESH_CONFIGS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}}
 find_dir=${REX_SESH_FIND_DIR:-$HOME}
@@ -224,9 +226,59 @@ select_session() {
   fi
 }
 
+directory_session() (
+  local path=$1 host=$2 host_id key record sessions id name parent labels suffix next=2 pending
+  local target=(rex)
+  if [[ $path != /* ]]; then
+    printf 'sesh-pick: expected an absolute directory path\n' >&2
+    return 1
+  fi
+  if [[ -n $host ]]; then target+=(--timeout "$remote_timeout" -S "$host"); fi
+  host_id=$("${target[@]}" whoami --json | jq -er '.host_id | strings | select(length > 0)') || {
+    printf 'sesh-pick: could not identify the Rex host\n' >&2
+    return 1
+  }
+  # Hash the tuple so paths of any length can be used as state-file keys.
+  key=$(printf '%s\0%s' "$host_id" "$path" | shasum -a 256) || return
+  record="$directory_state/${key%% *}"
+  sessions=$("${target[@]}" ls --json) || return
+  if [[ -f $record ]]; then
+    id=$(<"$record") || return
+    if jq -e --arg id "$id" 'any(.sessions[]?; .session_id == $id)' <<<"$sessions" >/dev/null; then
+      printf '%s\n' "$id"
+      return
+    fi
+  fi
+
+  name=$(basename "$path") || return
+  if [[ $name == -* ]]; then name="_$name"; fi
+  labels=$(jq -r '(.sessions // [])[] | .label' <<<"$sessions") || return
+  if grep -Fxq -- "$name" <<<"$labels"; then
+    parent=$(dirname "$path") || return
+    parent=$(basename "$parent") || return
+    suffix="$name [$parent]"
+    name=$suffix
+    while grep -Fxq -- "$name" <<<"$labels"; do
+      name="$suffix $next"
+      next=$((next + 1))
+    done
+  fi
+
+  umask 077
+  mkdir -p "$directory_state" || return
+  pending=$(mktemp "$directory_state/.pending.XXXXXXXX") || return
+  trap 'rm -f "$pending"' EXIT
+  id=$("${target[@]}" new "$name" -c "$path" --json | jq -er '.session_id | strings | select(length > 0)') || {
+    printf 'sesh-pick: Rex did not return a new session ID\n' >&2
+    return 1
+  }
+  printf '%s\n' "$id" >"$pending" && mv -f "$pending" "$record" || return
+  printf '%s\n' "$id"
+)
+
 apply_pick() {
   local pick=$1 client=$2 cur=${3-}
-  local kind _ value host id name
+  local kind _ value host id
 
   IFS=$'\t' read -r kind _ value host <<<"$pick"
 
@@ -235,14 +287,7 @@ apply_pick() {
     return 0
     ;;
   d)
-    name=$(basename "$value")
-    if [[ -n $host ]]; then
-      id=$(rex --timeout "$remote_timeout" -S "$host" ls --json | jq -r --arg n "$name" 'first(.sessions[] | select(.label == $n) | .session_id) // empty')
-      [[ -n $id ]] || id=$(rex --timeout "$remote_timeout" -S "$host" new "$name" -c "$value" --json | jq -r '.session_id')
-    else
-      id=$(rex ls --json | jq -r --arg n "$name" 'first(.sessions[] | select(.label == $n) | .session_id) // empty')
-      [[ -n $id ]] || id=$(rex new "$name" -c "$value" --json | jq -r '.session_id')
-    fi
+    id=$(directory_session "$value" "$host") || return
     ;;
   s)
     id=$value
